@@ -266,7 +266,11 @@ fn read(path: &str) -> String {
 }
 
 pub fn detect_environment() -> Value {
-    let os = std::env::consts::OS;
+    let os = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        std::env::consts::OS
+    };
     let mut result = json!({"os": os, "kind": "host", "container": null});
     if os != "linux" {
         return result;
