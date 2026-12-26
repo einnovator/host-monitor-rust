@@ -40,7 +40,7 @@ enum Command {
     Serve(ServeArgs),
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum Environment {
     Vm,
     Proc,

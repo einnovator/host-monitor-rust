@@ -73,7 +73,7 @@ impl Monitor {
         let total_swap = self.system.total_swap();
         let used_swap = self.system.used_swap();
         let cpus = self.system.cpus();
-        let mut cpu = json!({
+        let cpu = json!({
             "percent": round(self.system.global_cpu_usage() as f64, 1),
             "per_core_percent": cpus.iter().map(|cpu| round(cpu.cpu_usage() as f64, 1)).collect::<Vec<_>>(),
             "logical_count": cpus.len(),
@@ -81,10 +81,12 @@ impl Monitor {
             "frequency_mhz": cpus.first().map(|cpu| cpu.frequency()),
         });
         #[cfg(unix)]
-        {
+        let cpu = {
+            let mut cpu = cpu;
             let load = System::load_average();
             cpu["load_average"] = json!([load.one, load.five, load.fifteen]);
-        }
+            cpu
+        };
 
         let disks: Vec<_> = self
             .disks
