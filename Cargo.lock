@@ -413,6 +413,7 @@ dependencies = [
  "nvml-wrapper",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sysinfo",
  "tokio",
 ]

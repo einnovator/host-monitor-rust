@@ -163,16 +163,33 @@ impl SnapshotQuery {
 #[serde(default)]
 struct StreamQuery {
     interval: f64,
-    #[serde(flatten)]
-    snapshot: SnapshotQuery,
+    processes: bool,
+    hardware: bool,
+    gpu: bool,
+    environment: Option<String>,
 }
 
 impl Default for StreamQuery {
     fn default() -> Self {
         Self {
             interval: 2.0,
-            snapshot: SnapshotQuery::default(),
+            processes: true,
+            hardware: false,
+            gpu: false,
+            environment: None,
         }
+    }
+}
+
+impl StreamQuery {
+    fn options(&self) -> Result<Options, StatusCode> {
+        SnapshotQuery {
+            processes: self.processes,
+            hardware: self.hardware,
+            gpu: self.gpu,
+            environment: self.environment.clone(),
+        }
+        .options()
     }
 }
 
@@ -226,7 +243,7 @@ async fn ws(
     if !query.interval.is_finite() || !(0.5..=60.0).contains(&query.interval) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let Ok(options) = query.snapshot.options() else {
+    let Ok(options) = query.options() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     upgrade
@@ -316,5 +333,12 @@ mod tests {
         let mut query = SnapshotQuery::default();
         query.environment = Some("invalid".into());
         assert!(query.options().is_err());
+    }
+
+    #[test]
+    fn websocket_query_accepts_snapshot_parameters() {
+        let query: StreamQuery = serde_urlencoded::from_str("processes=false&interval=0.5").unwrap();
+        assert_eq!(query.interval, 0.5);
+        assert!(!query.options().unwrap().processes);
     }
 }
