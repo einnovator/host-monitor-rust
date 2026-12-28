@@ -21,7 +21,7 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             archive: host-monitor-v0.1.0-linux-x86_64.tar.gz
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             archive: host-monitor-v0.1.0-macos-aarch64.tar.gz
           - os: macos-15-intel
@@ -55,7 +55,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
