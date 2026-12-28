@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
+mod grpc_bridge;
 
 #[derive(Parser)]
 #[command(
@@ -101,6 +102,8 @@ struct ServeArgs {
     host: String,
     #[arg(long, default_value_t = 8765)]
     port: u16,
+    #[arg(long, env = "HOST_MONITOR_GRPC_PORT")]
+    grpc_port: Option<u16>,
     #[arg(long, env = "HOST_MONITOR_TOKEN")]
     token: Option<String>,
 }
@@ -307,7 +310,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .route("/ws", get(ws))
                 .with_state(state);
             let listener = tokio::net::TcpListener::bind(SocketAddr::new(ip, args.port)).await?;
-            axum::serve(listener, app).await?;
+            let grpc_port = args.grpc_port.unwrap_or(args.port.checked_add(1).ok_or("No gRPC port available")?);
+            if grpc_port == args.port { return Err("A separate gRPC port is required".into()); }
+            tokio::try_join!(
+                async { axum::serve(listener, app).await.map_err(|error| error.to_string()) },
+                async { grpc_bridge::serve(&ip.to_string(), grpc_port, args.port).await
+                    .map_err(|error| error.to_string()) }
+            ).map_err(std::io::Error::other)?;
         }
     }
     Ok(())

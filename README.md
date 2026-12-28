@@ -52,6 +52,10 @@ byte counters depend on platform support; per-device IOPS are not yet reported.
 
 ## Build and release
 
+The monitor's `serve` command also listens for gRPC on HTTP port + 1 (8766 by
+default). `--grpc-port` overrides it. The Bridge service is defined in
+`proto/bridge.proto`; TaIQ tunnels it over SSH for VM monitoring.
+
 ```sh
 cargo test
 cargo build --release

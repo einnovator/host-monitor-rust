@@ -11,11 +11,17 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 nvml-wrapper = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+tonic = "0.14"
+tonic-prost = "0.14"
+prost = "0.14"
 sysinfo = "0.37"
 tokio = { version = "1", features = ["full"] }
 
@@ -28,3 +34,7 @@ strip = true
 
 [dev-dependencies]
 serde_urlencoded = "0.7"
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+protoc-bin-vendored = "3"
