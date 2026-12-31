@@ -1,7 +1,10 @@
 use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, fs, path::Path, time::Instant};
-use sysinfo::{Components, Disks, Networks, System, Users};
+use sysinfo::{Components, Disks, Networks, System, Users, MINIMUM_CPU_UPDATE_INTERVAL};
+
+#[cfg(windows)]
+mod windows_metrics;
 
 pub struct Monitor {
     system: System,
@@ -9,7 +12,10 @@ pub struct Monitor {
     networks: Networks,
     components: Components,
     previous_at: Option<Instant>,
-    previous_disk: HashMap<String, (u64, u64)>,
+    cpu_sample_at: Instant,
+    #[cfg(windows)]
+    previous_cpu: Option<Vec<windows_metrics::CpuTimes>>,
+    previous_disk: HashMap<String, (u64, u64, Option<u64>, Option<u64>)>,
     previous_network: HashMap<String, (u64, u64)>,
 }
 
@@ -50,18 +56,29 @@ impl Monitor {
             networks: Networks::new_with_refreshed_list(),
             components: Components::new_with_refreshed_list(),
             previous_at: None,
+            cpu_sample_at: Instant::now(),
+            #[cfg(windows)]
+            previous_cpu: windows_metrics::cpu_times(),
             previous_disk: HashMap::new(),
             previous_network: HashMap::new(),
         }
     }
 
     pub fn snapshot(&mut self, options: &Options) -> Value {
+        if self.previous_at.is_none() {
+            let remaining =
+                MINIMUM_CPU_UPDATE_INTERVAL.saturating_sub(self.cpu_sample_at.elapsed());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
+        }
         let now = Instant::now();
         let elapsed = self
             .previous_at
             .map(|at| now.duration_since(at).as_secs_f64())
             .unwrap_or(0.0);
         self.system.refresh_all();
+        self.cpu_sample_at = Instant::now();
         self.disks.refresh(true);
         self.networks.refresh(true);
         if options.hardware {
@@ -73,9 +90,24 @@ impl Monitor {
         let total_swap = self.system.total_swap();
         let used_swap = self.system.used_swap();
         let cpus = self.system.cpus();
+        let mut cpu_percent = round(self.system.global_cpu_usage() as f64, 1);
+        let mut per_core_percent = cpus
+            .iter()
+            .map(|cpu| round(cpu.cpu_usage() as f64, 1))
+            .collect::<Vec<_>>();
+        #[cfg(windows)]
+        if let Some(current) = windows_metrics::cpu_times() {
+            if let Some(previous) = &self.previous_cpu {
+                if let Some((global, per_core)) = windows_metrics::cpu_usage(previous, &current) {
+                    cpu_percent = global;
+                    per_core_percent = per_core;
+                }
+            }
+            self.previous_cpu = Some(current);
+        }
         let cpu = json!({
-            "percent": round(self.system.global_cpu_usage() as f64, 1),
-            "per_core_percent": cpus.iter().map(|cpu| round(cpu.cpu_usage() as f64, 1)).collect::<Vec<_>>(),
+            "percent": cpu_percent,
+            "per_core_percent": per_core_percent,
             "logical_count": cpus.len(),
             "physical_count": System::physical_core_count(),
             "frequency_mhz": cpus.first().map(|cpu| cpu.frequency()),
@@ -94,8 +126,9 @@ impl Monitor {
             .map(|disk| {
                 let total = disk.total_space();
                 let free = disk.available_space();
+                let device = disk.name().to_string_lossy();
                 json!({
-                    "device": disk.name().to_string_lossy(),
+                    "device": if device.is_empty() { disk.mount_point().to_string_lossy() } else { device },
                     "mount": disk.mount_point().to_string_lossy(),
                     "filesystem": disk.file_system().to_string_lossy(),
                     "total_bytes": total,
@@ -110,15 +143,41 @@ impl Monitor {
             .disks
             .iter()
             .map(|disk| {
-                let name = disk.name().to_string_lossy().into_owned();
+                let disk_name = disk.name().to_string_lossy();
+                let name = if disk_name.is_empty() {
+                    disk.mount_point().to_string_lossy().into_owned()
+                } else {
+                    disk_name.into_owned()
+                };
                 let usage = disk.usage();
-                let current = (usage.total_read_bytes, usage.total_written_bytes);
+                #[cfg(windows)]
+                let counts = windows_metrics::disk_counts(disk.mount_point());
+                #[cfg(not(windows))]
+                let counts: Option<(u64, u64)> = None;
+                let current = (
+                    usage.total_read_bytes,
+                    usage.total_written_bytes,
+                    counts.map(|c| c.0),
+                    counts.map(|c| c.1),
+                );
                 let mut row =
                     json!({"name": name, "read_bytes": current.0, "write_bytes": current.1});
+                if let Some(count) = current.2 {
+                    row["read_count"] = json!(count);
+                }
+                if let Some(count) = current.3 {
+                    row["write_count"] = json!(count);
+                }
                 if let Some(previous) = self.previous_disk.get(&name) {
                     if elapsed > 0.0 {
                         row["read_bytes_per_second"] = json!(rate(current.0, previous.0, elapsed));
                         row["write_bytes_per_second"] = json!(rate(current.1, previous.1, elapsed));
+                        if let (Some(a), Some(b)) = (current.2, previous.2) {
+                            row["read_count_per_second"] = json!(rate(a, b, elapsed));
+                        }
+                        if let (Some(a), Some(b)) = (current.3, previous.3) {
+                            row["write_count_per_second"] = json!(rate(a, b, elapsed));
+                        }
                     }
                 }
                 next_disk.insert(name, current);
@@ -229,7 +288,12 @@ impl Monitor {
             let temperatures: Vec<_> = self.components.iter().map(|component| {
                 json!({"label": component.label(), "current": component.temperature(), "critical": component.critical()})
             }).collect();
-            result["sensors"] = json!({"sensors_temperatures": temperatures});
+            let mut sensors = json!({"sensors_temperatures": temperatures});
+            #[cfg(windows)]
+            if let Some(battery) = windows_metrics::battery() {
+                sensors["sensors_battery"] = battery;
+            }
+            result["sensors"] = sensors;
             if let Some(first) = cpus.first() {
                 result["hardware"] = json!({"brand_raw": first.brand(), "arch": std::env::consts::ARCH, "bits": usize::BITS});
             }

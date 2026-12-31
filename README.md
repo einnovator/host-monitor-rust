@@ -18,8 +18,9 @@ host-monitor watch --interval 2
 `snapshot` writes one compact JSON object; `watch` writes one per line. Use
 `--environment vm|proc|docker|kubernetes|ate` to add a caller-supplied hint
 without changing the detected environment. `snapshot --limit N` caps the
-process list at 500. Process command lines are never included. CPU usage and
-I/O rates need two samples; the first snapshot has no rate fields.
+process list at 500. Process command lines are never included. The first
+snapshot waits briefly to measure CPU usage. I/O rates need two snapshots, so
+the first snapshot has no rate fields.
 
 For a one-time remote snapshot over SSH:
 
@@ -44,11 +45,16 @@ to 60 seconds and sends one JSON snapshot per frame. Both endpoints accept
 `processes`, `hardware`, `gpu`, and `environment` query parameters.
 
 The base metrics come from `sysinfo`: CPU, memory, swap, disks, network, and
-processes. Linux cgroup v1/v2 limits are reported separately from host usage.
+processes. On Windows, CPU usage uses native system counters so it also works
+when PDH performance counters are unavailable. Windows disk I/O includes read
+and write operation counts and rates. Linux cgroup v1/v2 limits are reported
+separately from host usage.
 `--hardware` adds CPU brand and available temperature sensors. `--gpu` adds
 NVIDIA metrics when NVML and a visible NVIDIA device are available. Other GPU
 vendors and GPU inventory without a driver are not yet reported. Disk I/O
-byte counters depend on platform support; per-device IOPS are not yet reported.
+byte counters depend on platform support; disk operation counts are currently
+available only on Windows. Windows battery status is reported when available;
+fan sensors are not yet reported.
 
 ## Build and release
 
@@ -61,6 +67,6 @@ cargo test
 cargo build --release
 ```
 
-Tagging `v0.1.0` runs the GitHub Actions release workflow. It tests and builds
+Tagging a `v*` version runs the GitHub Actions release workflow. It tests and builds
 Windows x86-64, Linux x86-64 (musl), macOS Apple Silicon, and macOS Intel
 archives, then publishes them on the repository release page.

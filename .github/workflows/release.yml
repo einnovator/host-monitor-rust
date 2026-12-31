@@ -17,16 +17,16 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            archive: host-monitor-v0.1.0-windows-x86_64.zip
+            archive: windows-x86_64.zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            archive: host-monitor-v0.1.0-linux-x86_64.tar.gz
+            archive: linux-x86_64.tar.gz
           - os: macos-15-intel
             target: aarch64-apple-darwin
-            archive: host-monitor-v0.1.0-macos-aarch64.tar.gz
+            archive: macos-aarch64.tar.gz
           - os: macos-15-intel
             target: x86_64-apple-darwin
-            archive: host-monitor-v0.1.0-macos-x86_64.tar.gz
+            archive: macos-x86_64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,19 +43,19 @@ jobs:
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash
-        run: tar -C target/${{ matrix.target }}/release -czf "${{ matrix.archive }}" host-monitor
+        run: tar -C target/${{ matrix.target }}/release -czf "host-monitor-${GITHUB_REF_NAME}-${{ matrix.archive }}" host-monitor
       - name: Package Windows binary
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "target/${{ matrix.target }}/release/host-monitor.exe" -DestinationPath "${{ matrix.archive }}"
+        run: Compress-Archive -Path "target/${{ matrix.target }}/release/host-monitor.exe" -DestinationPath "host-monitor-${env:GITHUB_REF_NAME}-${{ matrix.archive }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: ${{ matrix.archive }}
+          path: host-monitor-*-${{ matrix.archive }}
           if-no-files-found: error
 
   publish:
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
