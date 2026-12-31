@@ -292,7 +292,7 @@ impl Monitor {
         }
         if options.hardware {
             let mut sensors = json!({});
-            let temperatures: Vec<_> = self.components.iter().map(|component| {
+            let temperatures: Vec<_> = self.components.iter().filter(|component| valid_temperature(component.temperature())).map(|component| {
                 json!({"label": component.label(), "current": component.temperature(), "high": null, "critical": component.critical()})
             }).collect();
             if !temperatures.is_empty() {
@@ -397,6 +397,12 @@ fn advertised_frequency(brand: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn valid_temperature(value: Option<f32>) -> bool {
+    value.is_some_and(|temperature| {
+        temperature.is_finite() && (-40.0..=150.0).contains(&temperature)
+    })
 }
 
 fn round(value: f64, places: i32) -> f64 {
@@ -590,5 +596,13 @@ mod tests {
         assert!(first.get("processes").is_none());
         let second = monitor.snapshot(&Options::default());
         assert!(second["process_count"].as_u64().is_some());
+    }
+
+    #[test]
+    fn invalid_sensor_sentinels_are_omitted() {
+        assert!(valid_temperature(Some(25.0)));
+        assert!(!valid_temperature(Some(-9201.0)));
+        assert!(!valid_temperature(Some(f32::NAN)));
+        assert!(!valid_temperature(None));
     }
 }
