@@ -1,6 +1,6 @@
 [package]
 name = "host-monitor"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Portable host and container monitoring CLI and server"
 license = "MIT"

@@ -3,8 +3,22 @@ use serde_json::{json, Map, Value};
 use std::{collections::HashMap, fs, path::Path, time::Instant};
 use sysinfo::{Components, Disks, Networks, System, Users, MINIMUM_CPU_UPDATE_INTERVAL};
 
+mod inventory;
+#[cfg(target_os = "linux")]
+mod linux_metrics;
+#[cfg(target_os = "macos")]
+mod macos_metrics;
 #[cfg(windows)]
 mod windows_metrics;
+
+#[derive(Clone, Debug)]
+struct DiskCounter {
+    name: String,
+    read_bytes: u64,
+    write_bytes: u64,
+    read_count: Option<u64>,
+    write_count: Option<u64>,
+}
 
 pub struct Monitor {
     system: System,
@@ -15,8 +29,9 @@ pub struct Monitor {
     cpu_sample_at: Instant,
     #[cfg(windows)]
     previous_cpu: Option<Vec<windows_metrics::CpuTimes>>,
-    previous_disk: HashMap<String, (u64, u64, Option<u64>, Option<u64>)>,
+    previous_disk: HashMap<String, DiskCounter>,
     previous_network: HashMap<String, (u64, u64)>,
+    gpu_inventory: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +76,7 @@ impl Monitor {
             previous_cpu: windows_metrics::cpu_times(),
             previous_disk: HashMap::new(),
             previous_network: HashMap::new(),
+            gpu_inventory: None,
         }
     }
 
@@ -126,6 +142,9 @@ impl Monitor {
             .map(|disk| {
                 let total = disk.total_space();
                 let free = disk.available_space();
+                #[cfg(windows)]
+                let device = disk.mount_point().to_string_lossy();
+                #[cfg(not(windows))]
                 let device = disk.name().to_string_lossy();
                 json!({
                     "device": if device.is_empty() { disk.mount_point().to_string_lossy() } else { device },
@@ -139,48 +158,35 @@ impl Monitor {
             })
             .collect();
         let mut next_disk = HashMap::new();
-        let disk_io: Vec<_> = self
-            .disks
-            .iter()
-            .map(|disk| {
-                let disk_name = disk.name().to_string_lossy();
-                let name = if disk_name.is_empty() {
-                    disk.mount_point().to_string_lossy().into_owned()
-                } else {
-                    disk_name.into_owned()
-                };
-                let usage = disk.usage();
-                #[cfg(windows)]
-                let counts = windows_metrics::disk_counts(disk.mount_point());
-                #[cfg(not(windows))]
-                let counts: Option<(u64, u64)> = None;
-                let current = (
-                    usage.total_read_bytes,
-                    usage.total_written_bytes,
-                    counts.map(|c| c.0),
-                    counts.map(|c| c.1),
-                );
-                let mut row =
-                    json!({"name": name, "read_bytes": current.0, "write_bytes": current.1});
-                if let Some(count) = current.2 {
+        let disk_io: Vec<_> = disk_counters(&self.disks)
+            .into_iter()
+            .map(|current| {
+                let mut row = json!({
+                    "name": current.name,
+                    "read_bytes": current.read_bytes,
+                    "write_bytes": current.write_bytes,
+                });
+                if let Some(count) = current.read_count {
                     row["read_count"] = json!(count);
                 }
-                if let Some(count) = current.3 {
+                if let Some(count) = current.write_count {
                     row["write_count"] = json!(count);
                 }
-                if let Some(previous) = self.previous_disk.get(&name) {
+                if let Some(previous) = self.previous_disk.get(&current.name) {
                     if elapsed > 0.0 {
-                        row["read_bytes_per_second"] = json!(rate(current.0, previous.0, elapsed));
-                        row["write_bytes_per_second"] = json!(rate(current.1, previous.1, elapsed));
-                        if let (Some(a), Some(b)) = (current.2, previous.2) {
+                        row["read_bytes_per_second"] =
+                            json!(rate(current.read_bytes, previous.read_bytes, elapsed));
+                        row["write_bytes_per_second"] =
+                            json!(rate(current.write_bytes, previous.write_bytes, elapsed));
+                        if let (Some(a), Some(b)) = (current.read_count, previous.read_count) {
                             row["read_count_per_second"] = json!(rate(a, b, elapsed));
                         }
-                        if let (Some(a), Some(b)) = (current.3, previous.3) {
+                        if let (Some(a), Some(b)) = (current.write_count, previous.write_count) {
                             row["write_count_per_second"] = json!(rate(a, b, elapsed));
                         }
                     }
                 }
-                next_disk.insert(name, current);
+                next_disk.insert(current.name.clone(), current);
                 row
             })
             .collect();
@@ -262,7 +268,7 @@ impl Monitor {
                         "pid": pid.as_u32(),
                         "name": process.name().to_string_lossy(),
                         "user": user,
-                        "status": format!("{:?}", process.status()).to_lowercase(),
+                        "status": process_status(process.status()),
                         "cpu_percent": round(process.cpu_usage() as f64, 1),
                         "memory_bytes": process.memory(),
                     })
@@ -285,24 +291,112 @@ impl Monitor {
             result["process_count"] = json!(count);
         }
         if options.hardware {
+            let mut sensors = json!({});
             let temperatures: Vec<_> = self.components.iter().map(|component| {
-                json!({"label": component.label(), "current": component.temperature(), "critical": component.critical()})
+                json!({"label": component.label(), "current": component.temperature(), "high": null, "critical": component.critical()})
             }).collect();
-            let mut sensors = json!({"sensors_temperatures": temperatures});
+            if !temperatures.is_empty() {
+                sensors["sensors_temperatures"] = json!({"sysinfo": temperatures});
+            }
+            #[cfg(target_os = "linux")]
+            linux_metrics::add_sensors(&mut sensors);
+            #[cfg(target_os = "macos")]
+            macos_metrics::add_sensors(&mut sensors);
             #[cfg(windows)]
             if let Some(battery) = windows_metrics::battery() {
                 sensors["sensors_battery"] = battery;
             }
             result["sensors"] = sensors;
             if let Some(first) = cpus.first() {
-                result["hardware"] = json!({"brand_raw": first.brand(), "arch": std::env::consts::ARCH, "bits": usize::BITS});
+                result["hardware"] = json!({"brand_raw": first.brand(), "arch": std::env::consts::ARCH, "bits": usize::BITS, "hz_advertised_friendly": advertised_frequency(first.brand())});
             }
         }
         if options.gpu {
-            result["gpus"] = json!(nvidia_gpus());
+            let static_gpus = self.gpu_inventory.get_or_insert_with(inventory::gpus);
+            let mut gpus = nvidia_gpus();
+            let named: Vec<_> = gpus
+                .iter()
+                .filter_map(|row| row["name"].as_str().map(|s| s.to_lowercase()))
+                .collect();
+            gpus.extend(
+                static_gpus
+                    .iter()
+                    .filter(|row| {
+                        row["name"].as_str().is_none_or(|name| {
+                            let name = name.to_lowercase();
+                            !named.iter().any(|dynamic| {
+                                name.contains(dynamic.as_str()) || dynamic.contains(name.as_str())
+                            })
+                        })
+                    })
+                    .cloned(),
+            );
+            result["gpus"] = json!(gpus);
         }
         result
     }
+}
+
+fn disk_counters(disks: &Disks) -> Vec<DiskCounter> {
+    #[cfg(target_os = "linux")]
+    if let Some(rows) = linux_metrics::disk_counters() {
+        return rows;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(rows) = macos_metrics::disk_counters() {
+        return rows;
+    }
+    disks
+        .iter()
+        .map(|disk| {
+            #[cfg(windows)]
+            let name = disk.mount_point().to_string_lossy();
+            #[cfg(not(windows))]
+            let name = disk.name().to_string_lossy();
+            let name = if name.is_empty() {
+                disk.mount_point().to_string_lossy().into_owned()
+            } else {
+                name.into_owned()
+            };
+            let usage = disk.usage();
+            #[cfg(windows)]
+            let counts = windows_metrics::disk_counts(disk.mount_point());
+            #[cfg(not(windows))]
+            let counts: Option<(u64, u64)> = None;
+            DiskCounter {
+                name,
+                read_bytes: usage.total_read_bytes,
+                write_bytes: usage.total_written_bytes,
+                read_count: counts.map(|value| value.0),
+                write_count: counts.map(|value| value.1),
+            }
+        })
+        .collect()
+}
+
+fn process_status(status: sysinfo::ProcessStatus) -> String {
+    let raw = format!("{status:?}").to_lowercase();
+    match raw.as_str() {
+        "run" => "running".into(),
+        "sleep" => "sleeping".into(),
+        "stop" => "stopped".into(),
+        "tracing" => "tracing-stop".into(),
+        "uninterruptible" => "disk-sleep".into(),
+        _ => raw,
+    }
+}
+
+fn advertised_frequency(brand: &str) -> Option<String> {
+    let suffix = brand.split_once('@')?.1.trim();
+    let value = suffix.split_whitespace().next()?;
+    for unit in ["GHz", "MHz"] {
+        if let Some(number) = value.strip_suffix(unit) {
+            if number.parse::<f64>().is_ok() {
+                return Some(format!("{number} {unit}"));
+            }
+        }
+    }
+    None
 }
 
 fn round(value: f64, places: i32) -> f64 {

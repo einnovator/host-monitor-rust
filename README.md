@@ -45,16 +45,16 @@ to 60 seconds and sends one JSON snapshot per frame. Both endpoints accept
 `processes`, `hardware`, `gpu`, and `environment` query parameters.
 
 The base metrics come from `sysinfo`: CPU, memory, swap, disks, network, and
-processes. On Windows, CPU usage uses native system counters so it also works
-when PDH performance counters are unavailable. Windows disk I/O includes read
-and write operation counts and rates. Linux cgroup v1/v2 limits are reported
-separately from host usage.
-`--hardware` adds CPU brand and available temperature sensors. `--gpu` adds
-NVIDIA metrics when NVML and a visible NVIDIA device are available. Other GPU
-vendors and GPU inventory without a driver are not yet reported. Disk I/O
-byte counters depend on platform support; disk operation counts are currently
-available only on Windows. Windows battery status is reported when available;
-fan sensors are not yet reported.
+processes. On Windows, native CPU counters also work when PDH performance
+counters are unavailable. Disk I/O reports bytes, operation counts, and rates
+on Windows, Linux, and macOS when the operating system exposes them. Linux
+cgroup v1/v2 limits are reported separately from host usage.
+
+`--hardware` adds CPU brand, advertised clock speed when present in the model
+name, available temperature and fan sensors, and battery status. `--gpu` adds
+NVIDIA live metrics through NVML and inventories other GPUs through the Windows
+display registry, Linux PCI inventory, or macOS System Profiler. Hardware that
+the operating system does not expose is omitted rather than reported as zero.
 
 ## Build and release
 
